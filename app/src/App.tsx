@@ -24,21 +24,14 @@ import {
   XAxis,
   YAxis,
 } from 'recharts'
-import { unzipSync } from 'fflate'
-import { COUNTRY_LOCALIZATION, COUNTRY_LOCALIZATION_COUNT } from './countryLocalization'
+import { catalogFor, type LawCategory, type TechnologyCategory, type Catalog } from './catalog'
 import {
-  LAW_METADATA,
-  LAW_METADATA_COUNT,
-  type LawCategory,
-} from './lawMetadata'
-import {
-  TECHNOLOGY_METADATA,
-  TECHNOLOGY_METADATA_COUNT,
-  type TechnologyCategory,
-} from './technologyMetadata'
+  analyzeSaveFile, last, readableName, VIC3_START_YEAR,
+  type AnalysisResult, type BudgetBreakdown, type BudgetBreakdownItem, type CountrySummary,
+  type CountryTechnologies, type DatedValue, type LawSummary, type StateBreakdownEntry,
+  type StateBuilding, type TechnologyProgress,
+} from './save'
 import './App.css'
-
-type SaveFormat = 'text' | 'zip-text' | 'zip-binary' | 'unknown'
 
 type TrendPoint = {
   index: number
@@ -81,123 +74,6 @@ type AggregateMetricConfig = {
 
 type AggregateLimit = number | 'all'
 
-type DatedValue = {
-  date: string
-  year: number
-  value: number
-}
-
-type BudgetBreakdownItem = {
-  key: string
-  label: string
-  value: number
-}
-
-type BudgetBreakdown = {
-  totalIncome?: number
-  totalExpenses?: number
-  incomes: BudgetBreakdownItem[]
-  expenses: BudgetBreakdownItem[]
-}
-
-type StateProfession = {
-  key: string
-  label: string
-  population: number
-}
-
-type StateBuilding = {
-  key: string
-  buildingKey: string
-  label: string
-  levels: number
-  staffing?: number
-  economicOutput: number
-}
-
-type StateBreakdownEntry = {
-  id: string
-  name: string
-  population: number
-  economicOutput: number
-  professions: StateProfession[]
-  buildings: StateBuilding[]
-}
-
-type TechnologyProgress = {
-  key: string
-  label: string
-  progress?: number
-  isResearched: boolean
-}
-
-type CountryTechnologies = {
-  acquired: string[]
-  researchTechnology?: string
-  researchQueue: string[]
-  progressed: TechnologyProgress[]
-  spreading: string[]
-}
-
-type CountrySummary = {
-  id: string
-  tag: string
-  name: string
-  playerName?: string
-  rank?: string
-  taxLevel?: string
-  countryType?: string
-  activeLaws: LawSummary[]
-  technologies: CountryTechnologies
-  gdp: DatedValue[]
-  population: DatedValue[]
-  literacy: DatedValue[]
-  sol: DatedValue[]
-  prestige: DatedValue[]
-  investmentPoolIncome: DatedValue[]
-  nationalRevenue: DatedValue[]
-  budgetBreakdown: BudgetBreakdown
-  states: StateBreakdownEntry[]
-  money?: number
-  balance?: number
-  debt?: number
-  credit?: number
-  radicals?: number
-  loyalists?: number
-  lowerStrata?: number
-  middleStrata?: number
-  upperStrata?: number
-}
-
-type LawSummary = {
-  key: string
-  label: string
-  group: string
-  groupLabel: string
-  category: LawCategory
-}
-
-type PlayerSummary = {
-  name: string
-  countryId: string
-  countryTag: string
-  countryName: string
-}
-
-type AnalysisResult = {
-  fileName: string
-  fileSize: number
-  format: SaveFormat
-  meta: Record<string, string>
-  countries: CountrySummary[]
-  players: PlayerSummary[]
-  warnings: string[]
-  extractedText?: string
-  sourceParts: string[]
-}
-
-const decoder = new TextDecoder('utf-8', { fatal: false })
-const VIC3_START_YEAR = 1836
 const PLAYER_COLORS = [
   '#2563eb',
   '#dc2626',
@@ -238,7 +114,7 @@ const AGGREGATE_METRICS: AggregateMetricConfig[] = [
 
 function App() {
   const [analysis, setAnalysis] = useState<AnalysisResult | null>(null)
-  const [selectedTag, setSelectedTag] = useState<string>('')
+  const [selectedId, setSelectedId] = useState<string>('')
   const [countryTagSearch, setCountryTagSearch] = useState<string>('')
   const [isWorking, setIsWorking] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -249,10 +125,10 @@ function App() {
   const selectedCountry = useMemo(() => {
     if (!analysis?.countries.length) return null
     return (
-      analysis.countries.find((country) => country.tag === selectedTag) ??
+      analysis.countries.find((country) => country.id === selectedId) ??
       analysis.countries[0]
     )
-  }, [analysis, selectedTag])
+  }, [analysis, selectedId])
 
   const chartData = useMemo(
     () => buildChartData(selectedCountry),
@@ -267,14 +143,14 @@ function App() {
     setIsWorking(true)
     setError(null)
     setAnalysis(null)
-    setSelectedTag('')
+    setSelectedId('')
     setCountryTagSearch('')
     setDismissedWarnings(new Set())
 
     try {
       const result = await analyzeSaveFile(file)
       setAnalysis(result)
-      setSelectedTag(result.countries[0]?.tag ?? '')
+      setSelectedId(result.countries[0]?.id ?? '')
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Analysis failed.')
     } finally {
@@ -287,7 +163,7 @@ function App() {
       <section className="topbar">
         <div>
           <h1>GitGud Save Analyzer</h1>
-          <p>Victoria 3 save stats analyzer made by TryToGitGud</p>
+          <p>Victoria 3 1.15.3 · Vanilla &amp; Tyrone MP · TryToGitGud</p>
         </div>
         <label className="uploadButton" title="Upload a .v3 save file">
           <Upload size={18} />
@@ -295,8 +171,10 @@ function App() {
           <input
             type="file"
             accept=".v3,.txt,.zip"
+            disabled={isWorking}
             onChange={(event) => {
               const file = event.currentTarget.files?.[0]
+              event.currentTarget.value = ''
               if (file) void handleFile(file)
             }}
           />
@@ -324,7 +202,7 @@ function App() {
                   className={selectedCountry?.id === player.countryId ? 'playerRow active' : 'playerRow'}
                   key={`${player.countryId}-${player.name}`}
                   type="button"
-                  onClick={() => setSelectedTag(player.countryTag)}
+                  onClick={() => setSelectedId(player.countryId)}
                 >
                   <strong>{player.name}</strong>
                   <span>{player.countryName} ({player.countryTag})</span>
@@ -341,7 +219,7 @@ function App() {
             <div className="dropIntro">
               <Activity size={42} />
               <h2>Ready for a save file</h2>
-              <p>Upload a `.v3` save to inspect countries, players, charts, and active laws.</p>
+              <p>Open a .v3 save to inspect countries, players, charts, and active laws.</p>
             </div>
           )}
 
@@ -388,13 +266,13 @@ function App() {
                         className="tagSearchInput"
                         inputMode="text"
                         maxLength={3}
-                        pattern="[A-Za-z]{3}"
+                        pattern="[A-Za-z0-9]{3}"
                         placeholder="ITA"
-                        title="Enter a 3-letter country tag"
+                        title="Enter a 3-character country tag"
                         value={countryTagSearch}
                         onChange={(event) => {
                           const next = event.target.value
-                            .replace(/[^a-z]/gi, '')
+                            .replace(/[^a-z0-9]/gi, '')
                             .slice(0, 3)
                             .toUpperCase()
                           setCountryTagSearch(next)
@@ -402,7 +280,7 @@ function App() {
                             const match = analysis.countries.find(
                               (country) => country.tag.toUpperCase() === next,
                             )
-                            if (match) setSelectedTag(match.tag)
+                            if (match) setSelectedId(match.id)
                           }
                         }}
                       />
@@ -410,11 +288,11 @@ function App() {
                     <label>
                       Country
                       <select
-                        value={selectedCountry?.tag ?? ''}
-                        onChange={(event) => setSelectedTag(event.target.value)}
+                        value={selectedCountry?.id ?? ''}
+                        onChange={(event) => setSelectedId(event.target.value)}
                       >
                         {analysis.countries.map((country) => (
-                          <option value={country.tag} key={`${country.id}-${country.tag}`}>
+                          <option value={country.id} key={`${country.id}-${country.tag}`}>
                             {country.name} ({country.tag})
                           </option>
                         ))}
@@ -434,7 +312,7 @@ function App() {
                   {selectedCountry && (
                     <>
                       <KpiGrid country={selectedCountry} />
-                      <CountryDetails country={selectedCountry} />
+                      <CountryDetails country={selectedCountry} catalog={catalogFor(analysis.profile)} />
                       <section className="chartGrid" id="economy">
                         <SingleStatChart
                           data={chartData}
@@ -510,6 +388,7 @@ function App() {
 }
 
 function FormatSummary({ analysis }: { analysis: AnalysisResult }) {
+  const catalog = catalogFor(analysis.profile)
   return (
     <div className="summaryGrid" id="file">
       <Metric label="File" value={analysis.fileName} />
@@ -518,9 +397,10 @@ function FormatSummary({ analysis }: { analysis: AnalysisResult }) {
       <Metric label="Sources" value={analysis.sourceParts.join(', ') || 'direct file'} />
       <Metric label="Game Version" value={analysis.meta.version ?? 'n/a'} />
       <Metric label="Game Date" value={analysis.meta.game_date ?? 'n/a'} />
-      <Metric label="Law Map" value={`${LAW_METADATA_COUNT}`} />
-      <Metric label="Country Map" value={`${COUNTRY_LOCALIZATION_COUNT}`} />
-      <Metric label="Tech Map" value={`${TECHNOLOGY_METADATA_COUNT}`} />
+      <Metric label="Data profile" value={analysis.profile} />
+      <Metric label="Law Map" value={`${Object.keys(catalog.laws).length}`} />
+      <Metric label="Country Map" value={`${Object.keys(catalog.countries).length}`} />
+      <Metric label="Tech Map" value={`${Object.keys(catalog.technologies).length}`} />
     </div>
   )
 }
@@ -578,7 +458,7 @@ function KpiGrid({ country }: { country: CountrySummary }) {
   )
 }
 
-function CountryDetails({ country }: { country: CountrySummary }) {
+function CountryDetails({ country, catalog }: { country: CountrySummary; catalog: Catalog }) {
   const lawsByCategory = groupLawsByCategory(country.activeLaws)
   const interestGroupIcons = [
     'landowners',
@@ -617,7 +497,7 @@ function CountryDetails({ country }: { country: CountrySummary }) {
 
       <BudgetBreakdownPanel budget={country.budgetBreakdown} />
       <StateBreakdownPanel states={country.states} />
-      <TechnologyPanel technologies={country.technologies} />
+      <TechnologyPanel catalog={catalog} technologies={country.technologies} />
 
       <section className="detailPanel lawsPanel" id="laws">
         <div className="chartHeader">
@@ -636,7 +516,7 @@ function CountryDetails({ country }: { country: CountrySummary }) {
                       <div className="lawItem" key={law.key} title={law.key}>
                         <img
                           alt=""
-                          src={lawIconSrc(law.key)}
+                          src={'/vic3-assets/law-icons/' + law.icon + '.png'}
                           onError={(event) => {
                             event.currentTarget.src = '/vic3-assets/law-icons/placeholder.png'
                           }}
@@ -663,13 +543,14 @@ const TECHNOLOGY_CATEGORIES: Array<{ key: TechnologyCategory; label: string }> =
   { key: 'society', label: 'Society' },
 ]
 
-function TechnologyPanel({ technologies }: { technologies: CountryTechnologies }) {
+function TechnologyPanel({ technologies, catalog }: { technologies: CountryTechnologies; catalog: Catalog }) {
   const acquired = new Set(technologies.acquired)
   const researching = technologies.researchTechnology
-    ? buildTechnologyItem(technologies.researchTechnology)
+    ? buildTechnologyItem(catalog, technologies.researchTechnology)
     : undefined
-  const spreading = technologies.spreading.map(buildTechnologyItem)
-  const totalKnown = technologies.acquired.length
+  const spreading = technologies.spreading.map((key) => buildTechnologyItem(catalog, key))
+  const totalKnown = acquired.size
+  const extra = [...acquired].filter((key) => !catalog.technologies[key])
 
   return (
     <section className="detailPanel techPanel" id="technology">
@@ -695,10 +576,14 @@ function TechnologyPanel({ technologies }: { technologies: CountryTechnologies }
         </div>
       ) : null}
 
-      {totalKnown ? (
+      {extra.length > 0 && (
+        <p className="muted">Other researched technologies: {extra.map(readableName).join(', ')}</p>
+      )}
+      {totalKnown || researching || spreading.length ? (
         <div className="techCategoryGrid">
           {TECHNOLOGY_CATEGORIES.map((category) => (
             <TechnologyCategoryTree
+              catalog={catalog}
               acquired={acquired}
               category={category.key}
               key={category.key}
@@ -718,6 +603,7 @@ function TechnologyPanel({ technologies }: { technologies: CountryTechnologies }
 }
 
 function TechnologyCategoryTree({
+  catalog,
   acquired,
   category,
   label,
@@ -726,6 +612,7 @@ function TechnologyCategoryTree({
   researching,
   spreading,
 }: {
+  catalog: Catalog
   acquired: Set<string>
   category: TechnologyCategory
   label: string
@@ -734,10 +621,10 @@ function TechnologyCategoryTree({
   researching?: string
   spreading: string[]
 }) {
-  const categoryTechs = Object.keys(TECHNOLOGY_METADATA)
-    .filter((key) => TECHNOLOGY_METADATA[key].category === category)
-    .sort(compareTechnologyKeys)
-  const byEra = groupTechnologyByEra(categoryTechs)
+  const categoryTechs = Object.keys(catalog.technologies)
+    .filter((key) => catalog.technologies[key].category === category)
+    .sort((a, b) => compareTechnologyKeys(catalog, a, b))
+  const byEra = groupTechnologyByEra(catalog, categoryTechs)
 
   return (
     <section className={`techCategory techCategory-${category}`}>
@@ -758,7 +645,7 @@ function TechnologyCategoryTree({
                   isSpreading={spreading.includes(key)}
                   key={key}
                   progress={progress.find((item) => item.key === key)?.progress}
-                  techKey={key}
+                  tech={buildTechnologyItem(catalog, key)}
                 />
               ))}
             </div>
@@ -770,21 +657,20 @@ function TechnologyCategoryTree({
 }
 
 function TechnologyTile({
-  techKey,
+  tech,
   isAcquired,
   isResearching,
   isQueued,
   isSpreading,
   progress,
 }: {
-  techKey: string
+  tech: ReturnType<typeof buildTechnologyItem>
   isAcquired: boolean
   isResearching: boolean
   isQueued: boolean
   isSpreading: boolean
   progress?: number
 }) {
-  const tech = buildTechnologyItem(techKey)
   const stateLabel = isResearching
     ? 'Researching'
     : isQueued
@@ -793,14 +679,14 @@ function TechnologyTile({
         ? 'Spreading'
         : isAcquired
           ? 'Researched'
-          : 'Known'
+          : 'Not researched'
 
   return (
     <div
       className={`techTile ${isAcquired ? 'techTileAcquired' : 'techTileUnresearched'} ${
         isResearching ? 'techTileResearching' : ''
       } ${isSpreading ? 'techTileSpreading' : ''}`.trim()}
-      title={techKey}
+      title={tech.key}
     >
       <img
         alt=""
@@ -828,7 +714,7 @@ function BudgetBreakdownPanel({ budget }: { budget: BudgetBreakdown }) {
   return (
     <section className="detailPanel budgetPanel">
       <div className="chartHeader">
-        <h2>Budget Breakdown</h2>
+        <h2>Building Budget Breakdown</h2>
         <span>
           Income {formatCompact(budget.totalIncome)} - Expenses {formatCompact(budget.totalExpenses)}
         </span>
@@ -1142,6 +1028,8 @@ function buildingSection(key: string): BuildingSection {
 }
 
 function buildingIconSrc(key: string): string {
+  if (key.startsWith('building_regional_company_')) key = 'building_company_regional_headquarter'
+  else if (key.startsWith('building_company_')) key = 'building_company_headquarter'
   return `/vic3-assets/building-icons/${key}.png`
 }
 
@@ -1439,23 +1327,11 @@ function Metric({
   )
 }
 
-function buildPlayerSummaries(countries: CountrySummary[]): PlayerSummary[] {
-  return countries
-    .filter((country) => country.playerName)
-    .map((country) => ({
-      name: country.playerName ?? '',
-      countryId: country.id,
-      countryTag: country.tag,
-      countryName: country.name,
-    }))
-    .sort((a, b) => a.name.localeCompare(b.name))
-}
-
 function groupLawsByCategory(laws: LawSummary[]): Array<{
   category: LawCategory
   groups: Array<{ group: string; groupLabel: string; laws: LawSummary[] }>
 }> {
-  const categoryOrder: LawCategory[] = ['Power Structure', 'Economy', 'Human Rights']
+  const categoryOrder: LawCategory[] = ['Power Structure', 'Economy', 'Human Rights', 'Other']
   return categoryOrder
     .map((category) => {
       const groupMap = new Map<string, { group: string; groupLabel: string; laws: LawSummary[] }>()
@@ -1516,8 +1392,8 @@ function aggregateDomain(
   )
   if (!values.length) return [0, 1]
 
-  const minValue = Math.min(0, ...values)
-  const maxValue = Math.max(...values)
+  const minValue = values.reduce((min, value) => Math.min(min, value), 0)
+  const maxValue = values.reduce((max, value) => Math.max(max, value), -Infinity)
   const range = maxValue - minValue
   const padding = Math.max(range * 0.18, Math.abs(maxValue) * 0.08, 1)
 
@@ -1587,563 +1463,18 @@ function playerCountryLabel(country: CountrySummary): string {
   return `${country.playerName ?? 'AI'} - ${country.name} (${country.tag})`
 }
 
-async function analyzeSaveFile(file: File): Promise<AnalysisResult> {
-  let bytes = new Uint8Array(await file.arrayBuffer())
-  let unpacked = unpackSave(bytes)
-  let meta = unpacked.metaText ? parseMeta(unpacked.metaText) : parseMeta(unpacked.text ?? '')
-  const warnings = [...unpacked.warnings]
-
-  if (!unpacked.text) {
-    if (unpacked.format === 'zip-binary') {
-      try {
-        const convertedText = await convertBinarySave(file)
-        bytes = new TextEncoder().encode(convertedText)
-        unpacked = {
-          format: 'zip-text',
-          text: convertedText,
-          metaText: unpacked.metaText,
-          warnings: [],
-          sourceParts: [...unpacked.sourceParts, 'rakaly-melt'],
-        }
-        meta = unpacked.metaText ? parseMeta(unpacked.metaText) : parseMeta(convertedText)
-        warnings.push('Binary save converted automatically through the local rakaly server.')
-      } catch (err) {
-        warnings.push(
-          err instanceof Error
-            ? err.message
-            : 'Automatic conversion failed. Run the site with local-server.cjs so the binary converter is available.',
-        )
-      }
-    }
-  }
-
-  if (!unpacked.text) {
-    return {
-      fileName: file.name,
-      fileSize: file.size,
-      format: unpacked.format,
-      meta,
-      countries: [],
-      players: [],
-      warnings,
-      sourceParts: unpacked.sourceParts,
-    }
-  }
-
-  const playerNamesByCountry = parsePlayerNames(unpacked.text)
-  const activeLawsByCountry = parseActiveLaws(unpacked.text)
-  const technologiesByCountry = parseTechnologies(unpacked.text)
-  const stateBreakdowns = parseStateBreakdowns(unpacked.text)
-  const countries = parseCountries(
-    unpacked.text,
-    playerNamesByCountry,
-    activeLawsByCountry,
-    technologiesByCountry,
-    stateBreakdowns,
-  )
-  if (countries.length === 0) {
-    warnings.push('The extracted text does not contain a readable country_manager.database block.')
-  }
-  const players = buildPlayerSummaries(countries)
-
-  return {
-    fileName: file.name,
-    fileSize: file.size,
-    format: unpacked.format,
-    meta,
-    countries,
-    players,
-    warnings,
-    extractedText: unpacked.text,
-    sourceParts: unpacked.sourceParts,
-  }
-}
-
-function unpackSave(bytes: Uint8Array): {
-  format: SaveFormat
-  text?: string
-  metaText?: string
-  warnings: string[]
-  sourceParts: string[]
-} {
-  const warnings: string[] = []
-  const sourceParts: string[] = []
-  const zipOffset = findZipOffset(bytes)
-
-  if (zipOffset >= 0) {
-    const archiveBytes = bytes.slice(zipOffset)
-    const archive = unzipSync(archiveBytes)
-    const gamestateEntry = archive.gamestate ?? archive['gamestate.txt']
-    const metaEntry = archive.meta ?? archive['meta.txt']
-    const metaText = metaEntry ? decoder.decode(metaEntry) : undefined
-    sourceParts.push(...Object.keys(archive))
-
-    if (!gamestateEntry) {
-      warnings.push('Valid zip archive, but no gamestate entry was found.')
-      return { format: 'unknown', metaText, warnings, sourceParts }
-    }
-
-    if (!looksLikeText(gamestateEntry)) {
-      warnings.push(
-        'Binary gamestate extracted from the zip: attempting automatic conversion through the local server.',
-      )
-      return { format: 'zip-binary', metaText, warnings, sourceParts }
-    }
-
-    return {
-      format: 'zip-text',
-      text: decoder.decode(gamestateEntry),
-      metaText,
-      warnings,
-      sourceParts,
-    }
-  }
-
-  if (looksLikeText(bytes)) {
-    return {
-      format: 'text',
-      text: decoder.decode(bytes),
-      warnings,
-      sourceParts,
-    }
-  }
-
-  warnings.push('Unknown format: the file does not look like plain text or an embedded zip archive.')
-  return { format: 'unknown', warnings, sourceParts }
-}
-
-function parseStateBreakdowns(text: string): Map<string, StateBreakdownEntry> {
-  const states = parseStateBasics(text)
-  const professionsByState = parseProfessionsByState(text)
-  const buildingsByState = parseBuildingsByState(text)
-  const ids = new Set([
-    ...states.keys(),
-    ...professionsByState.keys(),
-    ...buildingsByState.keys(),
-  ])
-  const result = new Map<string, StateBreakdownEntry>()
-
-  for (const id of ids) {
-    const state = states.get(id)
-    const professions = professionsByState.get(id) ?? []
-    const buildings = buildingsByState.get(id) ?? []
-    const population = professions.reduce((sum, profession) => sum + profession.population, 0)
-    const economicOutput = buildings.reduce((sum, building) => sum + building.economicOutput, 0)
-
-    result.set(id, {
-      id,
-      name: state?.region ? readableName(state.region) : `State ${id}`,
-      population,
-      economicOutput,
-      professions,
-      buildings,
-    })
-  }
-
-  return result
-}
-
-function parseStateBasics(text: string): Map<string, { region?: string }> {
-  const database = findSectionDatabase(text, 'states')
-  const states = new Map<string, { region?: string }>()
-  if (!database) return states
-
-  for (const entry of iterateDatabaseBlocks(text, database.open, database.close)) {
-    states.set(entry.id, { region: getValue(entry.block, 'region') })
-  }
-
-  return states
-}
-
-function parseProfessionsByState(text: string): Map<string, StateProfession[]> {
-  const database = findSectionDatabase(text, 'pops')
-  const byState = new Map<string, Map<string, StateProfession>>()
-  if (!database) return new Map()
-
-  forEachDatabaseBlock(text, database.open, database.close, (entry) => {
-    const stateId = getBareValue(entry.block, 'location')
-    const professionKey = getValue(entry.block, 'type')
-    if (!stateId || !professionKey) return
-    const workforce = getNumberValue(entry.block, 'workforce') ?? 0
-    const dependents = getNumberValue(entry.block, 'dependents') ?? 0
-    const population = workforce + dependents
-    if (population <= 0) return
-
-    const stateMap = byState.get(stateId) ?? new Map<string, StateProfession>()
-    const current =
-      stateMap.get(professionKey) ?? {
-        key: professionKey,
-        label: readableName(professionKey),
-        population: 0,
-      }
-    current.population += population
-    stateMap.set(professionKey, current)
-    byState.set(stateId, stateMap)
-  })
-
-  return new Map(
-    [...byState.entries()].map(([stateId, professions]) => [
-      stateId,
-      [...professions.values()].sort((a, b) => b.population - a.population),
-    ]),
-  )
-}
-
-function parseBuildingsByState(text: string): Map<string, StateBuilding[]> {
-  const database = findSectionDatabase(text, 'building_manager')
-  const byState = new Map<string, StateBuilding[]>()
-  if (!database) return byState
-
-  forEachDatabaseBlock(text, database.open, database.close, (entry) => {
-    const stateId = getBareValue(entry.block, 'state')
-    const buildingKey = getValue(entry.block, 'building')
-    if (!stateId || !buildingKey) return
-
-    const building: StateBuilding = {
-      key: `${entry.id}-${buildingKey}`,
-      buildingKey,
-      label: readableName(buildingKey.replace(/^building_/, '')),
-      levels: getNumberValue(entry.block, 'levels') ?? getNumberValue(entry.block, 'staffing') ?? 0,
-      staffing: getNumberValue(entry.block, 'staffing'),
-      economicOutput: buildingEconomicOutput(entry.block),
-    }
-    const buildings = byState.get(stateId) ?? []
-    buildings.push(building)
-    byState.set(stateId, buildings)
-  })
-
-  for (const [stateId, buildings] of byState) {
-    byState.set(
-      stateId,
-      buildings.sort((a, b) => b.levels - a.levels || b.economicOutput - a.economicOutput),
-    )
-  }
-
-  return byState
-}
-
-function buildingEconomicOutput(block: string): number {
-  const keys = [
-    'goods_cost',
-    'trade_revenue',
-    'income_taxes',
-    'dividends_taxes',
-    'government_dividends',
-    'other_building_dividends',
-    'profit_after_investments',
-    'profit_after_reserves',
-  ]
-  return keys
-    .map((key) => getNumberValue(block, key) ?? 0)
-    .filter((value) => value > 0)
-    .reduce((sum, value) => sum + value, 0)
-}
-
-async function convertBinarySave(file: File): Promise<string> {
-  const response = await fetch('/api/convert', {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/octet-stream',
-      'X-File-Name': encodeURIComponent(file.name),
-    },
-    body: file,
-  })
-
-  if (!response.ok) {
-    const message = await response.text().catch(() => '')
-    throw new Error(
-      message ||
-        'Automatic conversion is not available. Run the site with local-server.cjs instead of python -m http.server.',
-    )
-  }
-
-  return response.text()
-}
-
-function parseCountries(
-  text: string,
-  playerNamesByCountry: Map<string, string>,
-  activeLawsByCountry: Map<string, LawSummary[]>,
-  technologiesByCountry: Map<string, CountryTechnologies>,
-  stateBreakdowns: Map<string, StateBreakdownEntry>,
-): CountrySummary[] {
-  const database = findSectionDatabase(text, 'country_manager')
-  if (!database) return []
-
-  const countries: CountrySummary[] = []
-  const seenStarts = new Set<number>()
-  const definitionRegex = /definition=(?:"([^"]+)"|([^\s{}"]+))/g
-  definitionRegex.lastIndex = database.open
-
-  while (definitionRegex.lastIndex < database.close) {
-    const definitionMatch = definitionRegex.exec(text)
-    if (!definitionMatch || definitionMatch.index > database.close) break
-
-    const headerMatch = findCountryHeaderBefore(text, definitionMatch.index)
-    if (!headerMatch) continue
-    const { countryStart, id } = headerMatch
-    if (seenStarts.has(countryStart)) continue
-
-    const openIndex = text.indexOf('{', countryStart)
-    const closeIndex = findMatchingBrace(text, openIndex)
-    if (closeIndex <= openIndex || closeIndex > database.close) continue
-
-    seenStarts.add(countryStart)
-    const earlyBlock = text.slice(openIndex + 1, Math.min(closeIndex, openIndex + 1800))
-    const tag = getValue(earlyBlock, 'definition')
-    if (tag) {
-      const block = text.slice(openIndex + 1, closeIndex)
-      countries.push(
-        parseCountryBlock(
-          id,
-          tag,
-          block,
-          playerNamesByCountry.get(id),
-          activeLawsByCountry.get(id) ?? [],
-          technologiesByCountry.get(id) ?? emptyCountryTechnologies(),
-          stateBreakdowns,
-        ),
-      )
-    }
-
-    definitionRegex.lastIndex = closeIndex
-  }
-
-  return countries.sort((a, b) => {
-    const gdpDiff = (last(b.gdp)?.value ?? 0) - (last(a.gdp)?.value ?? 0)
-    return gdpDiff || a.tag.localeCompare(b.tag)
-  })
-}
-
-function findCountryHeaderBefore(
-  text: string,
-  fromIndex: number,
-): { countryStart: number; id: string } | undefined {
-  let lineEnd = text.lastIndexOf('\n', fromIndex)
-  for (let line = 0; line < 8 && lineEnd > 0; line += 1) {
-    const lineStart = text.lastIndexOf('\n', lineEnd - 1)
-    const header = text.slice(lineStart + 1, lineEnd).trim()
-    const idMatch = /^(\d+)=\{$/.exec(header)
-    if (idMatch) {
-      return { countryStart: lineStart, id: idMatch[1] }
-    }
-    lineEnd = lineStart
-  }
-  return undefined
-}
-
-function parseCountryBlock(
-  id: string,
-  tag: string,
-  block: string,
-  playerName: string | undefined,
-  activeLaws: LawSummary[],
-  technologies: CountryTechnologies,
-  stateBreakdowns: Map<string, StateBreakdownEntry>,
-): CountrySummary {
-  const dynamicName =
-    getValue(block, 'dynamic_country_name')
-  const name = localizeCountry(dynamicName, tag)
-  const balanceSamples = getWeeklySamples(block, 'balance_trend')
-  const moneySamples = getWeeklySamples(block, 'money_trend')
-  const currentYear = getCurrentYear(block)
-  const nationalRevenue =
-    getNestedNumberValue(block, ['budget', 'country_building_budget'], 'income') ??
-    sumBudgetVector(block, 'weekly_income')
-  const investmentPoolIncome = sumNestedValues(block, 'investment')
-  const budgetBreakdown = parseBudgetBreakdown(block)
-  const money = getNumberValue(block, 'money') ?? last(moneySamples)
-  const debt =
-    getNumberValue(block, 'principal') ??
-    currentDebtFromMoneyTrend(block) ??
-    (money !== undefined ? Math.max(-money, 0) : undefined)
-
-  return {
-    id,
-    tag,
-    name,
-    playerName,
-    rank: getBareValue(block, 'rank'),
-    taxLevel: getBareValue(block, 'tax_level'),
-    countryType: getValue(block, 'country_type'),
-    activeLaws,
-    technologies,
-    gdp: getTrendValues(block, 'gdp'),
-    population: getTrendValues(block, 'trend_population'),
-    literacy: getTrendValues(block, 'literacy'),
-    sol: getTrendValues(block, 'avgsoltrend'),
-    prestige: getTrendValues(block, 'prestige'),
-    investmentPoolIncome: makeCurrentSeries(currentYear, investmentPoolIncome),
-    nationalRevenue: makeCurrentSeries(currentYear, nationalRevenue),
-    budgetBreakdown,
-    states: parseCountryStates(block, stateBreakdowns),
-    money,
-    balance: last(balanceSamples),
-    debt,
-    credit: getNumberValue(block, 'credit'),
-    radicals: getNumberValue(block, 'population_radicals'),
-    loyalists: getNumberValue(block, 'population_loyalists'),
-    lowerStrata: getNumberValue(block, 'population_lower_strata'),
-    middleStrata: getNumberValue(block, 'population_middle_strata'),
-    upperStrata: getNumberValue(block, 'population_upper_strata'),
-  }
-}
-
-function parsePlayerNames(text: string): Map<string, string> {
-  const players = new Map<string, string>()
-  const database = findSectionDatabase(text, 'player_manager')
-  if (!database) return players
-
-  for (const entry of iterateDatabaseBlocks(text, database.open, database.close)) {
-    const user = getValue(entry.block, 'user')
-    const countryId = getBareValue(entry.block, 'country')
-    if (user && countryId) {
-      players.set(countryId, user)
-    }
-  }
-  return players
-}
-
-function parseActiveLaws(text: string): Map<string, LawSummary[]> {
-  const lawsByCountry = new Map<string, LawSummary[]>()
-  const database = findSectionDatabase(text, 'laws')
-  if (!database) return lawsByCountry
-
-  for (const entry of iterateDatabaseBlocks(text, database.open, database.close)) {
-    if (/\bactive=yes\b/.test(entry.block)) {
-      const lawKey = getValue(entry.block, 'law')
-      const countryId = getBareValue(entry.block, 'country')
-      if (lawKey && countryId) {
-        const laws = lawsByCountry.get(countryId) ?? []
-        laws.push(buildLawSummary(lawKey))
-        lawsByCountry.set(countryId, laws)
-      }
-    }
-  }
-
-  return lawsByCountry
-}
-
-function parseTechnologies(text: string): Map<string, CountryTechnologies> {
-  const technologiesByCountry = new Map<string, CountryTechnologies>()
-  const database = findSectionDatabase(text, 'technology')
-  if (!database) return technologiesByCountry
-
-  for (const entry of iterateDatabaseBlocks(text, database.open, database.close)) {
-    const countryId = getBareValue(entry.block, 'country')
-    if (!countryId) continue
-
-    technologiesByCountry.set(countryId, {
-      acquired: getQuotedList(entry.block, 'acquired_technologies'),
-      researchTechnology: getValue(entry.block, 'research_technology'),
-      researchQueue: getQuotedList(entry.block, 'research_queue'),
-      progressed: parseTechnologyProgress(entry.block),
-      spreading: getQuotedList(entry.block, 'currently_spreading_technologies'),
-    })
-  }
-
-  return technologiesByCountry
-}
-
-function parseTechnologyProgress(block: string): TechnologyProgress[] {
-  const progressBlock = getKeyBlock(block, 'progressed_technologies')
-  if (!progressBlock) return []
-
-  const progress: TechnologyProgress[] = []
-  const techRegex = /technology=(?:"([^"]+)"|([^\s{}"]+))/g
-  while (techRegex.lastIndex < progressBlock.length) {
-    const match = techRegex.exec(progressBlock)
-    if (!match) break
-    const itemStart = progressBlock.lastIndexOf('{', match.index)
-    const itemClose = itemStart >= 0 ? findMatchingBrace(progressBlock, itemStart) : -1
-    const itemBlock =
-      itemStart >= 0 && itemClose > itemStart
-        ? progressBlock.slice(itemStart + 1, itemClose)
-        : progressBlock.slice(match.index, Math.min(progressBlock.length, match.index + 260))
-    const key = match[1] ?? match[2]
-    progress.push({
-      key,
-      label: buildTechnologyItem(key).label,
-      progress: getNumberValue(itemBlock, 'progress'),
-      isResearched: getBareValue(itemBlock, 'is_researched') === 'yes',
-    })
-    techRegex.lastIndex = itemClose > match.index ? itemClose : match.index + match[0].length
-  }
-
-  return progress
-}
-
-function getQuotedList(block: string, key: string): string[] {
-  const listBlock = getKeyBlock(block, key)
-  if (!listBlock) return []
-  const quoted = [...listBlock.matchAll(/"([^"]+)"/g)].map((match) => match[1])
-  if (quoted.length > 0) return quoted
-  return listBlock
-    .trim()
-    .split(/\s+/)
-    .map((item) => item.trim())
-    .filter((item) => item.length > 0 && item !== '{' && item !== '}')
-}
-
-function emptyCountryTechnologies(): CountryTechnologies {
-  return {
-    acquired: [],
-    researchQueue: [],
-    progressed: [],
-    spreading: [],
-  }
-}
-
-function localizeCountry(dynamicName: string | undefined, tag: string): string {
-  if (dynamicName && COUNTRY_LOCALIZATION[dynamicName]) {
-    return COUNTRY_LOCALIZATION[dynamicName]
-  }
-  return COUNTRY_LOCALIZATION[tag] ?? readableName(dynamicName ?? tag)
-}
-
-function lawIconSrc(key: string): string {
-  return `/vic3-assets/law-icons/${lawIconKey(key)}.png`
-}
-
-const LAW_ICON_OVERRIDES: Record<string, string> = {
-  law_latifundias: 'tenant_farmers',
-  law_expanded_latifundias: 'tenant_farmers',
-  law_commercialized_agriculture: 'commercial_agriculture',
-  law_peasant_proprietorship: 'freeholders',
-  law_homesteading: 'freeholders',
-  law_merchant_navy: 'merchant_fleet',
-  law_jeune_ecole: 'torpedos',
-  law_professional_navy: 'ocean_domination',
-  law_diplomatic_navy: 'diplomatic_interest',
-}
-
-function lawIconKey(key: string): string {
-  return LAW_ICON_OVERRIDES[key] ?? key.replace(/^law_/, '')
-}
-
 function technologyIconSrc(icon: string): string {
   return `/vic3-assets/tech-icons/${icon}.png`
 }
 
-function buildLawSummary(key: string): LawSummary {
-  const metadata = LAW_METADATA[key]
-  return {
-    key,
-    label: metadata?.label ?? readableName(key.replace(/^law_/, '')),
-    group: metadata?.group ?? 'lawgroup_unknown',
-    groupLabel: metadata?.groupLabel ?? 'Unknown',
-    category: metadata?.category ?? 'Human Rights',
-  }
-}
-
-function buildTechnologyItem(key: string): {
+function buildTechnologyItem(catalog: Catalog, key: string): {
   key: string
   label: string
   category: TechnologyCategory
   era: string
   icon: string
 } {
-  const metadata = TECHNOLOGY_METADATA[key]
+  const metadata = catalog.technologies[key]
   return {
     key,
     label: metadata?.label ?? readableName(key),
@@ -2153,16 +1484,16 @@ function buildTechnologyItem(key: string): {
   }
 }
 
-function compareTechnologyKeys(a: string, b: string): number {
-  const techA = buildTechnologyItem(a)
-  const techB = buildTechnologyItem(b)
+function compareTechnologyKeys(catalog: Catalog, a: string, b: string): number {
+  const techA = buildTechnologyItem(catalog, a)
+  const techB = buildTechnologyItem(catalog, b)
   return eraRank(techA.era) - eraRank(techB.era) || techA.label.localeCompare(techB.label)
 }
 
-function groupTechnologyByEra(keys: string[]): Array<{ era: string; items: string[] }> {
+function groupTechnologyByEra(catalog: Catalog, keys: string[]): Array<{ era: string; items: string[] }> {
   const byEra = new Map<string, string[]>()
   for (const key of keys) {
-    const era = buildTechnologyItem(key).era
+    const era = buildTechnologyItem(catalog, key).era
     const items = byEra.get(era) ?? []
     items.push(key)
     byEra.set(era, items)
@@ -2179,232 +1510,6 @@ function eraRank(era: string): number {
 function formatEra(era: string): string {
   const rank = eraRank(era)
   return Number.isFinite(rank) && rank < 99 ? `Era ${rank}` : readableName(era)
-}
-
-function getTrendValues(block: string, key: string): DatedValue[] {
-  const keyIndex = block.indexOf(`${key}={`)
-  if (keyIndex < 0) return []
-  const open = block.indexOf('{', keyIndex)
-  const close = findMatchingBrace(block, open)
-  if (close < 0) return []
-  const trendBlock = block.slice(open + 1, close)
-  const date = getBareValue(trendBlock, 'date')
-  const index = getNumberValue(trendBlock, 'index')
-  const sampleRate = getNumberValue(trendBlock, 'sample_rate')
-  const valuesMatch = /values=\{\s*([^}]*)\}/.exec(trendBlock)
-  if (!valuesMatch) return []
-  const values = valuesMatch[1]
-    .trim()
-    .split(/\s+/)
-    .map(Number)
-    .filter((value) => Number.isFinite(value))
-
-  if (!date) {
-    return values.map((value, idx) => ({
-      date: `${idx + 1}`,
-      year: idx + 1,
-      value,
-    }))
-  }
-
-  const orderedValues = rotateRingValues(values, index)
-  const end = parseVic3Date(date)
-  const sampledDates = buildSampleDates(end, orderedValues.length, sampleRate)
-  const endYear = Math.max(decimalYear(end), VIC3_START_YEAR)
-  const fallbackSpan = endYear - VIC3_START_YEAR
-  return orderedValues.map((value, idx) => {
-    const sampledDate = sampledDates[idx]
-    const sampledYear = sampledDate ? decimalYear(sampledDate) : undefined
-    const year = sampledYear
-      ? Math.max(sampledYear, VIC3_START_YEAR)
-      : orderedValues.length <= 1
-        ? endYear
-        : VIC3_START_YEAR + (fallbackSpan * idx) / (orderedValues.length - 1)
-    return {
-      date: year.toFixed(4),
-      year,
-      value,
-    }
-  })
-}
-
-function getWeeklySamples(block: string, key: string): number[] {
-  const keyIndex = block.indexOf(`${key}={`)
-  if (keyIndex < 0) return []
-  const open = block.indexOf('{', keyIndex)
-  const close = findMatchingBrace(block, open)
-  if (close < 0) return []
-  const trendBlock = block.slice(open + 1, close)
-  const samplesMatch = /samples=\{\s*([^}]*)\}/.exec(trendBlock)
-  if (!samplesMatch) return []
-  return samplesMatch[1]
-    .trim()
-    .split(/\s+/)
-    .map(Number)
-    .filter((value) => Number.isFinite(value) && value !== 0)
-}
-
-function currentDebtFromMoneyTrend(block: string): number | undefined {
-  const moneyTrend = getKeyBlock(block, 'money_trend')
-  if (!moneyTrend) return undefined
-  const current = getNumberValue(moneyTrend, 'current')
-  if (current === undefined || current >= 0) return undefined
-  return Math.abs(current)
-}
-
-function getCurrentYear(block: string): number {
-  for (const key of ['gdp', 'trend_population', 'money_trend', 'balance_trend']) {
-    const date = getTrendDate(block, key)
-    if (date) return decimalYear(parseVic3Date(date))
-  }
-  return VIC3_START_YEAR
-}
-
-function getTrendDate(block: string, key: string): string | undefined {
-  const trendBlock = getKeyBlock(block, key)
-  if (!trendBlock) return undefined
-  return (
-    getBareValue(trendBlock, 'date') ??
-    getBareValue(trendBlock, 'latest_sample')
-  )
-}
-
-function makeCurrentSeries(year: number, value: number | undefined): DatedValue[] {
-  if (value === undefined || Number.isNaN(value)) return []
-  return [{
-    date: year.toFixed(4),
-    year,
-    value,
-  }]
-}
-
-function parseBudgetBreakdown(block: string): BudgetBreakdown {
-  const countryBuildingBudget = getNestedBlock(block, ['budget', 'country_building_budget'])
-  if (!countryBuildingBudget) {
-    return { incomes: [], expenses: [] }
-  }
-
-  return {
-    totalIncome: getNumberValue(countryBuildingBudget, 'income'),
-    totalExpenses: getNumberValue(countryBuildingBudget, 'expense'),
-    incomes: collectBudgetItems(countryBuildingBudget, 'incomes'),
-    expenses: collectBudgetItems(countryBuildingBudget, 'expenses'),
-  }
-}
-
-function parseCountryStates(
-  block: string,
-  stateBreakdowns: Map<string, StateBreakdownEntry>,
-): StateBreakdownEntry[] {
-  const statesBlock = getKeyBlock(block, 'states')
-  if (!statesBlock) return []
-  const ids = statesBlock.match(/\d+/g) ?? []
-
-  return ids
-    .map((id) => stateBreakdowns.get(id))
-    .filter((state): state is StateBreakdownEntry => Boolean(state))
-    .sort((a, b) => b.economicOutput - a.economicOutput || b.population - a.population)
-}
-
-function collectBudgetItems(block: string, key: string): BudgetBreakdownItem[] {
-  const section = getKeyBlock(block, key)
-  if (!section) return []
-
-  return iterateNamedBlocks(section)
-    .map((entry) => ({
-      key: entry.key,
-      label: readableName(entry.key),
-      value: sumValuesBlock(entry.block),
-    }))
-    .filter((item) => item.value > 0)
-    .sort((a, b) => b.value - a.value)
-}
-
-function iterateNamedBlocks(block: string): Array<{ key: string; block: string }> {
-  const entries: Array<{ key: string; block: string }> = []
-  const regex = /(^|\n)\s*([A-Za-z0-9_]+)=\{/g
-
-  while (regex.lastIndex < block.length) {
-    const match = regex.exec(block)
-    if (!match) break
-    const open = block.indexOf('{', match.index)
-    const close = findMatchingBrace(block, open)
-    if (close < 0) {
-      regex.lastIndex = match.index + 1
-      continue
-    }
-    entries.push({ key: match[2], block: block.slice(open + 1, close) })
-    regex.lastIndex = close
-  }
-
-  return entries
-}
-
-function sumValuesBlock(block: string): number {
-  const valuesBlock = getKeyBlock(block, 'values') ?? block
-  return [...valuesBlock.matchAll(/=\s*(-?\d+(?:\.\d+)?)/g)]
-    .map((match) => Number(match[1]))
-    .filter((value) => Number.isFinite(value) && value > 0)
-    .reduce((sum, value) => sum + value, 0)
-}
-
-function getNestedBlock(block: string, path: string[]): string | undefined {
-  let current: string | undefined = block
-  for (const part of path) {
-    current = getKeyBlock(current, part)
-    if (!current) return undefined
-  }
-  return current
-}
-
-function getNestedNumberValue(
-  block: string,
-  path: string[],
-  key: string,
-): number | undefined {
-  const current = getNestedBlock(block, path)
-  if (!current) return undefined
-  return getNumberValue(current, key)
-}
-
-function sumNestedValues(block: string, key: string): number | undefined {
-  const nested = getKeyBlock(block, key)
-  if (!nested) return undefined
-  const values = [...nested.matchAll(/=\s*(-?\d+(?:\.\d+)?)/g)]
-    .map((match) => Number(match[1]))
-    .filter(Number.isFinite)
-  if (!values.length) return undefined
-  return values.reduce((sum, value) => sum + value, 0)
-}
-
-function sumBudgetVector(block: string, key: string): number | undefined {
-  const nested = getKeyBlock(block, key)
-  if (!nested) return undefined
-  const values = nested
-    .trim()
-    .split(/\s+/)
-    .map(Number)
-    .filter(Number.isFinite)
-  if (!values.length) return undefined
-  return values.reduce((sum, value) => sum + value, 0)
-}
-
-function getKeyBlock(block: string, key: string): string | undefined {
-  const match = new RegExp(`(^|\\n)\\s*${escapeRegExp(key)}=\\{`).exec(block)
-  if (!match) return undefined
-  const open = block.indexOf('{', match.index)
-  const close = findMatchingBrace(block, open)
-  if (close < 0) return undefined
-  return block.slice(open + 1, close)
-}
-
-function parseMeta(text: string): Record<string, string> {
-  const meta: Record<string, string> = {}
-  for (const key of ['version', 'game_date', 'real_date', 'name', 'rank']) {
-    const value = getStringValue(text, key) ?? getBareValue(text, key)
-    if (value) meta[key] = value
-  }
-  return meta
 }
 
 function buildChartData(country: CountrySummary | null): TrendPoint[] {
@@ -2434,8 +1539,8 @@ function chartDomain(
   )
   if (!values.length) return [0, 1]
 
-  const minValue = Math.min(0, ...values)
-  const maxValue = Math.max(...values)
+  const minValue = values.reduce((min, value) => Math.min(min, value), 0)
+  const maxValue = values.reduce((max, value) => Math.max(max, value), -Infinity)
   const range = maxValue - minValue
   const padding = Math.max(range * 0.18, Math.abs(maxValue) * 0.08, 1)
   return [minValue < 0 ? minValue - padding : 0, maxValue + padding]
@@ -2460,173 +1565,8 @@ function mergeTrend(
   }
 }
 
-function rotateRingValues(values: number[], index: number | undefined): number[] {
-  if (index === undefined || index <= 0 || index >= values.length) return values
-  return [...values.slice(index), ...values.slice(0, index)]
-}
-
-function parseVic3Date(value: string): Date {
-  const [year, month = 1, day = 1] = value.split('.').map((part) => Number(part))
-  return new Date(Date.UTC(year, month - 1, day))
-}
-
-function buildSampleDates(
-  end: Date,
-  sampleCount: number,
-  sampleRate: number | undefined,
-): Date[] {
-  if (!sampleRate || sampleRate <= 0 || sampleCount <= 0) return []
-  const daysPerSample = sampleRate / 4
-  return Array.from({ length: sampleCount }, (_, idx) => {
-    const daysBeforeEnd = (sampleCount - 1 - idx) * daysPerSample
-    return addDays(end, -daysBeforeEnd)
-  })
-}
-
-function addDays(date: Date, days: number): Date {
-  const next = new Date(date)
-  next.setUTCDate(next.getUTCDate() + days)
-  return next
-}
-
-function decimalYear(date: Date): number {
-  const year = date.getUTCFullYear()
-  const start = Date.UTC(year, 0, 1)
-  const end = Date.UTC(year + 1, 0, 1)
-  return year + (date.getTime() - start) / (end - start)
-}
-
 function formatYearLabel(year: number): string {
   return year.toFixed(1)
-}
-
-function findSectionDatabase(
-  text: string,
-  sectionName: string,
-): { open: number; close: number } | undefined {
-  let sectionStart = text.indexOf(`\n${sectionName}={`)
-  if (sectionStart < 0 && text.startsWith(`${sectionName}={`)) sectionStart = 0
-  if (sectionStart < 0) return undefined
-  const sectionOpen = text.indexOf('{', sectionStart)
-  const sectionClose = findMatchingBrace(text, sectionOpen)
-  if (sectionClose < 0) return undefined
-  const databaseStart = text.indexOf('database={', sectionOpen)
-  if (databaseStart < 0 || databaseStart > sectionClose) return undefined
-  const databaseOpen = text.indexOf('{', databaseStart)
-  const databaseClose = findMatchingBrace(text, databaseOpen)
-  if (databaseClose < 0 || databaseClose > sectionClose) return undefined
-  return { open: databaseOpen, close: databaseClose }
-}
-
-function iterateDatabaseBlocks(
-  text: string,
-  databaseOpen: number,
-  databaseClose: number,
-): Array<{ id: string; block: string; start: number; close: number }> {
-  const entries: Array<{ id: string; block: string; start: number; close: number }> = []
-  forEachDatabaseBlock(text, databaseOpen, databaseClose, (entry) => entries.push(entry))
-  return entries
-}
-
-function forEachDatabaseBlock(
-  text: string,
-  databaseOpen: number,
-  databaseClose: number,
-  callback: (entry: { id: string; block: string; start: number; close: number }) => void,
-): void {
-  const headerRegex = /\n\s*([0-9]+)=\{/g
-  headerRegex.lastIndex = databaseOpen
-
-  while (headerRegex.lastIndex < databaseClose) {
-    const match = headerRegex.exec(text)
-    if (!match || match.index > databaseClose) break
-    const openIndex = text.indexOf('{', match.index)
-    const closeIndex = findMatchingBrace(text, openIndex)
-    if (closeIndex < 0 || closeIndex > databaseClose) {
-      headerRegex.lastIndex = match.index + 1
-      continue
-    }
-    callback({
-      id: match[1],
-      block: text.slice(openIndex + 1, closeIndex),
-      start: match.index,
-      close: closeIndex,
-    })
-    headerRegex.lastIndex = closeIndex
-  }
-}
-
-function findMatchingBrace(text: string, openIndex: number): number {
-  if (openIndex < 0) return -1
-  let depth = 0
-  let inString = false
-  for (let i = openIndex; i < text.length; i += 1) {
-    const char = text[i]
-    const previous = text[i - 1]
-    if (char === '"' && previous !== '\\') inString = !inString
-    if (inString) continue
-    if (char === '{') depth += 1
-    if (char === '}') {
-      depth -= 1
-      if (depth === 0) return i
-    }
-  }
-  return -1
-}
-
-function findZipOffset(bytes: Uint8Array): number {
-  for (let i = 0; i < Math.min(bytes.length - 3, 1024 * 1024); i += 1) {
-    if (bytes[i] === 0x50 && bytes[i + 1] === 0x4b && bytes[i + 2] === 0x03 && bytes[i + 3] === 0x04) {
-      return i
-    }
-  }
-  return -1
-}
-
-function looksLikeText(bytes: Uint8Array): boolean {
-  const sample = bytes.slice(0, Math.min(bytes.length, 8192))
-  let printable = 0
-  for (const byte of sample) {
-    if (byte === 9 || byte === 10 || byte === 13 || (byte >= 32 && byte <= 126)) {
-      printable += 1
-    }
-  }
-  return printable / Math.max(sample.length, 1) > 0.88
-}
-
-function getStringValue(block: string, key: string): string | undefined {
-  return new RegExp(`${escapeRegExp(key)}="([^"]*)"`).exec(block)?.[1]
-}
-
-function getValue(block: string, key: string): string | undefined {
-  return getStringValue(block, key) ?? getBareValue(block, key)
-}
-
-function getBareValue(block: string, key: string): string | undefined {
-  return new RegExp(`${escapeRegExp(key)}=([^\\s{}"]+)`).exec(block)?.[1]
-}
-
-function getNumberValue(block: string, key: string): number | undefined {
-  const value = getBareValue(block, key)
-  if (!value) return undefined
-  const parsed = Number(value)
-  return Number.isFinite(parsed) ? parsed : undefined
-}
-
-function readableName(value: string): string {
-  return value
-    .replace(/^dyn_c_/, '')
-    .replace(/_ADJ$/, '')
-    .replace(/_/g, ' ')
-    .replace(/\b\w/g, (letter) => letter.toUpperCase())
-}
-
-function escapeRegExp(value: string): string {
-  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
-}
-
-function last<T>(values: T[] | undefined): T | undefined {
-  return values?.length ? values[values.length - 1] : undefined
 }
 
 function growth(first?: number, current?: number): string | undefined {

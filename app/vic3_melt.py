@@ -2,15 +2,12 @@ from __future__ import annotations
 
 import argparse
 import ctypes
-import shutil
 import sys
 from pathlib import Path
 
 
 ROOT = Path(__file__).resolve().parent
 LOCAL_DLL = ROOT / "rakaly.dll"
-WORKSPACE_DLL = ROOT / "rakaly" / "librakaly-0.12.7-win-msvc" / "rakaly.dll"
-DEFAULT_DLL = LOCAL_DLL if LOCAL_DLL.exists() else WORKSPACE_DLL
 
 
 class Rakaly:
@@ -120,7 +117,7 @@ def main() -> int:
     parser = argparse.ArgumentParser(description="Convert a Victoria 3 .v3 save to plaintext gamestate using librakaly.")
     parser.add_argument("input", type=Path, help="Path to the .v3 save")
     parser.add_argument("-o", "--output", type=Path, help="Output .txt path")
-    parser.add_argument("--dll", type=Path, default=DEFAULT_DLL, help="Path to rakaly.dll")
+    parser.add_argument("--dll", type=Path, default=LOCAL_DLL, help="Path to rakaly.dll")
     args = parser.parse_args()
 
     if not args.input.exists():

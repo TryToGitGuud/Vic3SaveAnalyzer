@@ -56,7 +56,7 @@ function Ensure-Python() {
     return
   }
 
-  if (Test-Command "py" -or Test-Command "python") {
+  if ((Test-Command "py") -or (Test-Command "python")) {
     return
   }
 
@@ -81,23 +81,31 @@ function Wait-ForServer() {
 
 $serverProcess = $null
 
-function Stop-PortServer() {
-  $lines = netstat -ano | Select-String ":$Port"
-  foreach ($line in $lines) {
-    $parts = ($line.ToString().Trim() -split "\s+")
-    if ($parts.Length -lt 5) {
-      continue
-    }
+function Ensure-Frontend() {
+  $index = Join-Path $Root "dist\index.html"
+  $package = Join-Path $Root "package.json"
+  if (!(Test-Path $package)) {
+    if (!(Test-Path $index)) { throw "Missing dist\index.html. Extract the entire release ZIP." }
+    return
+  }
 
-    $pidText = $parts[-1]
-    $pidValue = 0
-    if ([int]::TryParse($pidText, [ref]$pidValue) -and $pidValue -gt 0 -and $pidValue -ne $PID) {
-      try {
-        Write-Host "Stopping existing process on port $Port (PID $pidValue)..." -ForegroundColor Yellow
-        Stop-Process -Id $pidValue -Force -ErrorAction SilentlyContinue
-      } catch {
-      }
-    }
+  # Source checkouts do not include dist. Refresh it after pulling frontend changes.
+  if (Test-Path $index) {
+    $built = (Get-Item $index).LastWriteTimeUtc
+    $changed = Get-ChildItem -Path "$Root\src","$Root\public","$Root\index.html","$Root\package*.json","$Root\vite.config.ts" -Recurse -File |
+      Where-Object { $_.LastWriteTimeUtc -gt $built } | Select-Object -First 1
+    if (!$changed) { return }
+  }
+
+  Write-Step "Building the frontend from source"
+  Push-Location $Root
+  try {
+    npm.cmd ci --no-audit --no-fund --ignore-scripts
+    if ($LASTEXITCODE -ne 0) { throw "npm ci failed. Check your connection and Node.js version." }
+    npm.cmd run build
+    if ($LASTEXITCODE -ne 0) { throw "Frontend build failed." }
+  } finally {
+    Pop-Location
   }
 }
 
@@ -122,19 +130,25 @@ try {
 
   $Node = Get-Node
   Ensure-Python
+  Ensure-Frontend
 
   $Server = Join-Path $Root "local-server.cjs"
   if (!(Test-Path $Server)) {
     throw "local-server.cjs was not found."
   }
 
-  if (Wait-ForServer) {
-    Write-Host "Server is already running on port $Port." -ForegroundColor Yellow
-    Stop-PortServer
-    Start-Sleep -Milliseconds 500
+  # Never stop an unrelated process or an existing analyzer session.
+  $probe = [System.Net.Sockets.TcpListener]::new([System.Net.IPAddress]::Loopback, $Port)
+  try {
+    $probe.Start()
+  } catch {
+    throw "Port $Port is busy. Close the other server window and try again."
+  } finally {
+    $probe.Stop()
   }
 
   Write-Step "Starting server"
+  $env:HOST = "127.0.0.1"
   $env:PORT = "$Port"
   $serverProcess = Start-Process -FilePath $Node -ArgumentList "`"$Server`"" -WorkingDirectory $Root -WindowStyle Hidden -PassThru
 

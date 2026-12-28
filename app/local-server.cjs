@@ -3,6 +3,8 @@ const fs = require('node:fs')
 const os = require('node:os')
 const path = require('node:path')
 const { spawn } = require('node:child_process')
+const { pipeline } = require('node:stream/promises')
+const { promisify } = require('node:util')
 
 const root = __dirname
 const bundledDist = path.join(root, 'dist')
@@ -29,23 +31,26 @@ function send(res, status, body, headers = {}) {
   res.end(body)
 }
 
-function safeName(value) {
-  return decodeURIComponent(value || 'save.v3').replace(/[<>:"/\\|?*\x00-\x1f]/g, '_')
-}
-
 function serveStatic(req, res) {
-  const urlPath = decodeURIComponent(new URL(req.url, `http://${req.headers.host}`).pathname)
+  let urlPath
+  try {
+    urlPath = decodeURIComponent(new URL(req.url, 'http://localhost').pathname)
+    if (urlPath.includes('\0')) throw new Error('Invalid path')
+  } catch {
+    send(res, 400, 'Invalid path')
+    return
+  }
   const requested = urlPath === '/' ? '/index.html' : urlPath
   const filePath = path.normalize(path.join(distDir, requested))
 
-  if (!filePath.startsWith(distDir)) {
+  if (!filePath.startsWith(distDir + path.sep)) {
     send(res, 403, 'Forbidden')
     return
   }
 
   fs.stat(filePath, (err, stat) => {
     if (err || !stat.isFile()) {
-      fs.createReadStream(path.join(distDir, 'index.html')).pipe(res)
+      send(res, 404, 'File not found')
       return
     }
 
@@ -53,7 +58,7 @@ function serveStatic(req, res) {
       'Content-Type': mimeTypes[path.extname(filePath)] || 'application/octet-stream',
       'Content-Length': stat.size,
     })
-    fs.createReadStream(filePath).pipe(res)
+    fs.createReadStream(filePath).on('error', () => res.destroy()).pipe(res)
   })
 }
 
@@ -84,13 +89,16 @@ function runConverter(inputPath, outputPath, callback) {
     child.stderr.on('data', (chunk) => {
       stderr += chunk.toString()
     })
+    let failedToStart = false
     child.on('error', (err) => {
+      failedToStart = true
       lastError = err.message
       index += 1
       if (index < commands.length) attempt()
       else callback(new Error(`Python non trovato: ${lastError}`))
     })
     child.on('close', (code) => {
+      if (failedToStart) return
       if (code === 0) {
         callback(null, stdout)
         return
@@ -105,47 +113,28 @@ function runConverter(inputPath, outputPath, callback) {
   attempt()
 }
 
-function handleConvert(req, res) {
-  const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'vic3-save-'))
-  const inputPath = path.join(tempDir, safeName(req.headers['x-file-name']))
-  const outputPath = `${inputPath}.gamestate.txt`
-  const writeStream = fs.createWriteStream(inputPath)
+const convert = promisify(runConverter)
 
-  req.pipe(writeStream)
-  req.on('error', (err) => {
-    send(res, 500, `Upload fallito: ${err.message}`)
-  })
-  writeStream.on('error', (err) => {
-    send(res, 500, `Scrittura temporanea fallita: ${err.message}`)
-  })
-  writeStream.on('finish', () => {
-    runConverter(inputPath, outputPath, (err) => {
-      if (err) {
-        send(res, 500, `Conversione fallita: ${err.message}`)
-        fs.rm(tempDir, { recursive: true, force: true }, () => {})
-        return
-      }
-
-      fs.stat(outputPath, (statErr, stat) => {
-        if (statErr) {
-          send(res, 500, `Output non trovato: ${statErr.message}`)
-          fs.rm(tempDir, { recursive: true, force: true }, () => {})
-          return
-        }
-
-        res.writeHead(200, {
-          'Content-Type': 'text/plain; charset=utf-8',
-          'Content-Length': stat.size,
-          'X-Converted-By': 'librakaly',
-        })
-        const readStream = fs.createReadStream(outputPath)
-        readStream.pipe(res)
-        readStream.on('close', () => {
-          fs.rm(tempDir, { recursive: true, force: true }, () => {})
-        })
-      })
+async function handleConvert(req, res) {
+  let tempDir
+  try {
+    tempDir = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'vic3-save-'))
+    const inputPath = path.join(tempDir, 'save.v3')
+    const outputPath = path.join(tempDir, 'gamestate.txt')
+    await pipeline(req, fs.createWriteStream(inputPath))
+    await convert(inputPath, outputPath)
+    const stat = await fs.promises.stat(outputPath)
+    res.writeHead(200, {
+      'Content-Type': 'text/plain; charset=utf-8',
+      'Content-Length': stat.size,
+      'X-Converted-By': 'librakaly',
     })
-  })
+    await pipeline(fs.createReadStream(outputPath), res)
+  } catch (err) {
+    if (!res.headersSent && !res.destroyed) send(res, 500, 'Conversion failed: ' + err.message)
+  } finally {
+    if (tempDir) fs.rm(tempDir, { recursive: true, force: true, maxRetries: 3 }, () => {})
+  }
 }
 
 const server = http.createServer((req, res) => {
